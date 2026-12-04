@@ -61,7 +61,7 @@ interface Seguimiento { id?: string; asignacion_mesa_id: string; llamado: boolea
 interface Habitacion { id: string; numero: string; piso: number; bloque: string; tipo_cama: string; capacidad: number; solo_servidores: boolean }
 interface AsignacionHabitacion { id: string; habitacion_id: string; persona_id: string; tipo_persona: 'caminante' | 'servidor'; nombre: string }
 interface ServidorPalancas { id: string; nombre: string; palancas_lider: boolean }
-interface FilaTabla { caminanteId: string; nombre: string; celular: string; edad: number | null; asigMesaId: string | null; mesaId: string | null; mesaNumero: number | null; asigHabId: string | null; habId: string | null; habNumero: string | null; habBloque: string | null; medicamentos: string | null; llego: boolean; llegoAt: string | null }
+interface FilaTabla { caminanteId: string; nombre: string; celular: string; edad: number | null; asigMesaId: string | null; mesaId: string | null; mesaNumero: number | null; asigHabId: string | null; habId: string | null; habNumero: string | null; habBloque: string | null; medicamentos: string | null; llego: boolean; llegoAt: string | null; tecnologia: string | null }
 
 interface ItemMM { id?: string; hora: string; actividad: string; encargado: string; detalle?: string; tipo?: 'charla'|'actividad'|'comida'|'logistica'|'espiritual'; orden_item: number }
 interface BloqueMM { titulo: string; camiseta?: string; orden_bloque: number; items: ItemMM[] }
@@ -254,6 +254,7 @@ export default function RetiroDashboard() {
   const [busquedaTabla, setBusquedaTabla] = useState('')
   const [filtroLlegada, setFiltroLlegada] = useState<'todos'|'faltan'|'llegaron'>('todos')
   const [llegadaDisponible, setLlegadaDisponible] = useState(true)
+  const [tecnologiaDisponible, setTecnologiaDisponible] = useState(true)
   const [guardandoFilaId, setGuardandoFilaId] = useState<string|null>(null)
   const [exitoTabla, setExitoTabla] = useState('')
 
@@ -386,6 +387,7 @@ export default function RetiroDashboard() {
     const { data: pd } = await supabase.from('pagos').select('persona_id').eq('retiro_id',RETIRO_ID).eq('tipo_persona','caminante').eq('estado','confirmado')
     const ids = [...new Set((pd??[]).map((p:any)=>p.persona_id))]
     let caminantes: Caminante[] = []
+    let tecPorCam: Record<string,string|null> = {}
     if (ids.length>0) {
       // llego/llego_at son columnas nuevas: si todavía no existen en la base, se cargan sin ellas
       let { data: cd, error: errCam } = await supabase.from('caminantes').select('id,nombre,celular,edad,medicamentos,llego,llego_at').in('id',ids).eq('retiro_id',RETIRO_ID).order('nombre')
@@ -395,6 +397,10 @@ export default function RetiroDashboard() {
         cd = r.data as any
       } else setLlegadaDisponible(true)
       caminantes = cd??[]
+      // tecnologia_guardada es columna nueva: se carga aparte para no afectar lo demás
+      const { data: td, error: errTec } = await supabase.from('caminantes').select('id,tecnologia_guardada').in('id',ids)
+      if (errTec) setTecnologiaDisponible(false)
+      else { setTecnologiaDisponible(true); const tm: Record<string,string|null> = {}; (td??[]).forEach((t:any)=>{ tm[t.id]=t.tecnologia_guardada }); tecPorCam = tm }
     }
     const { data: amd } = await supabase.from('asignaciones_mesa').select('id,caminante_id,mesa_id,mesa_numero,mesa:mesa_id!inner(retiro_id)').eq('mesa.retiro_id',RETIRO_ID)
     const mesaPorCam: Record<string,{asigId:string;mesaId:string;mesaNumero:number}> = {}
@@ -406,7 +412,7 @@ export default function RetiroDashboard() {
     ;(ahd??[]).forEach((a:any)=>{ const h=habMapNum[a.habitacion_id]; habPorCam[a.persona_id]={asigId:a.id,habId:a.habitacion_id,numero:h?.numero??'?',bloque:h?.bloque??''} })
     const filas: FilaTabla[] = caminantes.map(c=>{
       const m=mesaPorCam[c.id], h=habPorCam[c.id]
-      return { caminanteId:c.id, nombre:c.nombre, celular:c.celular, edad:c.edad, asigMesaId:m?.asigId??null, mesaId:m?.mesaId??null, mesaNumero:m?.mesaNumero??null, asigHabId:h?.asigId??null, habId:h?.habId??null, habNumero:h?.numero??null, habBloque:h?.bloque??null, medicamentos:c.medicamentos??null, llego:!!c.llego, llegoAt:c.llego_at??null }
+      return { caminanteId:c.id, nombre:c.nombre, celular:c.celular, edad:c.edad, asigMesaId:m?.asigId??null, mesaId:m?.mesaId??null, mesaNumero:m?.mesaNumero??null, asigHabId:h?.asigId??null, habId:h?.habId??null, habNumero:h?.numero??null, habBloque:h?.bloque??null, medicamentos:c.medicamentos??null, llego:!!c.llego, llegoAt:c.llego_at??null, tecnologia:tecPorCam[c.id]??null }
     })
     setFilasTabla(filas)
     setLoadingTabla(false)
@@ -442,6 +448,28 @@ export default function RetiroDashboard() {
       setExitoTabla(nuevo ? `${fila.nombre.split(' ')[0]} ya llegó` : 'Llegada quitada'); setTimeout(()=>setExitoTabla(''),2000)
     }
     setGuardandoFilaId(null)
+  }
+
+  const guardarTecnologiaTabla = async (fila: FilaTabla, valor: string) => {
+    const nuevo = valor.trim()
+    if (nuevo === (fila.tecnologia ?? '').trim()) return
+    setGuardandoFilaId(fila.caminanteId)
+    const { error } = await supabase.from('caminantes').update({ tecnologia_guardada: nuevo || null }).eq('id', fila.caminanteId)
+    if (error) {
+      alert('No se pudo guardar la tecnología: ' + error.message)
+    } else {
+      setFilasTabla(prev => prev.map(f => f.caminanteId === fila.caminanteId ? { ...f, tecnologia: nuevo || null } : f))
+      setExitoTabla('Tecnología guardada'); setTimeout(()=>setExitoTabla(''),2000)
+    }
+    setGuardandoFilaId(null)
+  }
+
+  const agregarTecnologiaTabla = (fila: FilaTabla, item: string) => {
+    // Se parte de lo que está escrito en el cuadro (aunque aún no se haya guardado)
+    const campo = document.getElementById(`tec-${fila.caminanteId}`) as HTMLInputElement | null
+    const actual = (campo ? campo.value : (fila.tecnologia ?? '')).split(',').map(x => x.trim()).filter(Boolean)
+    if (actual.some(x => x.toLowerCase() === item.toLowerCase())) return
+    guardarTecnologiaTabla(fila, [...actual, item].join(', '))
   }
 
   const guardarMedicamentoTabla = async (fila: FilaTabla, valor: string) => {
@@ -1330,13 +1358,14 @@ export default function RetiroDashboard() {
               ):(
                 <div style={{background:'white',border:'1.5px solid #e8eaf0',borderRadius:14,overflow:'hidden'}}>
                   <div style={{overflowX:'auto'}}>
-                    <table style={{width:'100%',borderCollapse:'collapse',minWidth:780}}>
+                    <table style={{width:'100%',borderCollapse:'collapse',minWidth:tecnologiaDisponible?980:780}}>
                       <thead>
                         <tr style={{background:'#f7f8fc'}}>
                           <th style={{textAlign:'left',padding:'10px 14px',fontSize:11,fontWeight:700,color:'#6b7280',textTransform:'uppercase',letterSpacing:.5,borderBottom:'1px solid #e8eaf0'}}>Caminante</th>
                           <th style={{textAlign:'left',padding:'10px 14px',fontSize:11,fontWeight:700,color:'#6b7280',textTransform:'uppercase',letterSpacing:.5,borderBottom:'1px solid #e8eaf0'}}>Mesa</th>
                           <th style={{textAlign:'left',padding:'10px 14px',fontSize:11,fontWeight:700,color:'#6b7280',textTransform:'uppercase',letterSpacing:.5,borderBottom:'1px solid #e8eaf0'}}>Habitación</th>
                           <th style={{textAlign:'left',padding:'10px 14px',fontSize:11,fontWeight:700,color:'#6b7280',textTransform:'uppercase',letterSpacing:.5,borderBottom:'1px solid #e8eaf0'}}>Medicamentos</th>
+                          {tecnologiaDisponible&&<th style={{textAlign:'left',padding:'10px 14px',fontSize:11,fontWeight:700,color:'#6b7280',textTransform:'uppercase',letterSpacing:.5,borderBottom:'1px solid #e8eaf0'}}>Tecnología guardada</th>}
                         </tr>
                       </thead>
                       <tbody>
@@ -1371,6 +1400,20 @@ export default function RetiroDashboard() {
                                   onBlur={e=>guardarMedicamentoTabla(f,e.target.value)}
                                   style={{width:'100%',minWidth:200,padding:'6px 8px',border:'1.5px solid #e8eaf0',borderRadius:8,fontSize:12,outline:'none',background:guardandoFila?'#f3f4f6':'white',fontFamily:'inherit',resize:'vertical',boxSizing:'border-box'}}/>
                               </td>
+                              {tecnologiaDisponible&&(
+                                <td style={{padding:'10px 14px',borderBottom:'1px solid #f3f4f6',verticalAlign:'top'}}>
+                                  <input id={`tec-${f.caminanteId}`} key={`${f.caminanteId}-tec-${f.tecnologia??''}`} defaultValue={f.tecnologia??''} disabled={guardandoFila} placeholder="Ej: Teléfono, reloj, PC"
+                                    onBlur={e=>guardarTecnologiaTabla(f,e.target.value)}
+                                    onKeyDown={e=>{ if(e.key==='Enter') (e.target as HTMLInputElement).blur() }}
+                                    style={{width:'100%',minWidth:170,padding:'6px 8px',border:'1.5px solid #e8eaf0',borderRadius:8,fontSize:12,outline:'none',background:guardandoFila?'#f3f4f6':'white',fontFamily:'inherit',boxSizing:'border-box'}}/>
+                                  <div style={{display:'flex',gap:4,marginTop:5,flexWrap:'wrap'}}>
+                                    {['Teléfono','Reloj','PC'].map(it=>(
+                                      <button key={it} onMouseDown={e=>e.preventDefault()} onClick={()=>agregarTecnologiaTabla(f,it)} disabled={guardandoFila}
+                                        style={{padding:'2px 8px',borderRadius:12,border:'1px solid #c7d0ff',background:'#f0f2ff',color:'#0f1787',fontSize:10,fontWeight:600,cursor:'pointer'}}>+ {it}</button>
+                                    ))}
+                                  </div>
+                                </td>
+                              )}
                             </tr>
                           )
                         })}
