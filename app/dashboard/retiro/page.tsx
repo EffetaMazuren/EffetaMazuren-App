@@ -10,6 +10,7 @@ import CargarRolesRetiro from '@/components/lider/CargarRolesRetiro'
 import { CrearMesas, CrearHabitaciones, FormHabitacion, llamarLogistica } from '@/components/lider/GestionLogistica'
 import ExcelHabitaciones from '@/components/lider/ExcelHabitaciones'
 import { nombreArchivoSeguro } from '@/lib/habitaciones-excel'
+import { descargarDocMedicamentos } from '@/lib/medicamentos-doc'
 
 const CAMINANTES_POR_MESA = 6
 const APPS_SCRIPT_MESAS = 'https://script.google.com/macros/s/AKfycbxSBSMqBbLMjpjvwkGFYGOXN2Itnlk9ZMb5hxLaYiqhyDaily/exec'
@@ -54,13 +55,13 @@ type Dia = 'viernes' | 'sabado' | 'domingo'
 
 interface RolRetiro { id: string; categoria: string; rol: string; encargados: string[]; orden: number }
 interface Mesa { id: string; numero: number; adulto: string; lider: string; colider: string }
-interface Caminante { id: string; nombre: string; celular: string; edad: number | null; es_dificil?: boolean; motivo_dificil?: string | null }
+interface Caminante { id: string; nombre: string; celular: string; edad: number | null; es_dificil?: boolean; motivo_dificil?: string | null; medicamentos?: string | null }
 interface Asignacion { id: string; caminante_id: string; mesa_id: string; mesa_numero: number; confirmado_por_lider: boolean; caminante: Caminante }
 interface Seguimiento { id?: string; asignacion_mesa_id: string; llamado: boolean; contesto: boolean }
 interface Habitacion { id: string; numero: string; piso: number; bloque: string; tipo_cama: string; capacidad: number; solo_servidores: boolean }
 interface AsignacionHabitacion { id: string; habitacion_id: string; persona_id: string; tipo_persona: 'caminante' | 'servidor'; nombre: string }
 interface ServidorPalancas { id: string; nombre: string; palancas_lider: boolean }
-interface FilaTabla { caminanteId: string; nombre: string; celular: string; edad: number | null; asigMesaId: string | null; mesaId: string | null; mesaNumero: number | null; asigHabId: string | null; habId: string | null; habNumero: string | null; habBloque: string | null }
+interface FilaTabla { caminanteId: string; nombre: string; celular: string; edad: number | null; asigMesaId: string | null; mesaId: string | null; mesaNumero: number | null; asigHabId: string | null; habId: string | null; habNumero: string | null; habBloque: string | null; medicamentos: string | null }
 
 interface ItemMM { id?: string; hora: string; actividad: string; encargado: string; detalle?: string; tipo?: 'charla'|'actividad'|'comida'|'logistica'|'espiritual'; orden_item: number }
 interface BloqueMM { titulo: string; camiseta?: string; orden_bloque: number; items: ItemMM[] }
@@ -383,7 +384,7 @@ export default function RetiroDashboard() {
     const { data: pd } = await supabase.from('pagos').select('persona_id').eq('retiro_id',RETIRO_ID).eq('tipo_persona','caminante').eq('estado','confirmado')
     const ids = [...new Set((pd??[]).map((p:any)=>p.persona_id))]
     let caminantes: Caminante[] = []
-    if (ids.length>0) { const { data: cd } = await supabase.from('caminantes').select('id,nombre,celular,edad').in('id',ids).eq('retiro_id',RETIRO_ID).order('nombre'); caminantes = cd??[] }
+    if (ids.length>0) { const { data: cd } = await supabase.from('caminantes').select('id,nombre,celular,edad,medicamentos').in('id',ids).eq('retiro_id',RETIRO_ID).order('nombre'); caminantes = cd??[] }
     const { data: amd } = await supabase.from('asignaciones_mesa').select('id,caminante_id,mesa_id,mesa_numero,mesa:mesa_id!inner(retiro_id)').eq('mesa.retiro_id',RETIRO_ID)
     const mesaPorCam: Record<string,{asigId:string;mesaId:string;mesaNumero:number}> = {}
     ;(amd??[]).forEach((a:any)=>{ mesaPorCam[a.caminante_id]={asigId:a.id,mesaId:a.mesa_id,mesaNumero:a.mesa_numero} })
@@ -394,7 +395,7 @@ export default function RetiroDashboard() {
     ;(ahd??[]).forEach((a:any)=>{ const h=habMapNum[a.habitacion_id]; habPorCam[a.persona_id]={asigId:a.id,habId:a.habitacion_id,numero:h?.numero??'?',bloque:h?.bloque??''} })
     const filas: FilaTabla[] = caminantes.map(c=>{
       const m=mesaPorCam[c.id], h=habPorCam[c.id]
-      return { caminanteId:c.id, nombre:c.nombre, celular:c.celular, edad:c.edad, asigMesaId:m?.asigId??null, mesaId:m?.mesaId??null, mesaNumero:m?.mesaNumero??null, asigHabId:h?.asigId??null, habId:h?.habId??null, habNumero:h?.numero??null, habBloque:h?.bloque??null }
+      return { caminanteId:c.id, nombre:c.nombre, celular:c.celular, edad:c.edad, asigMesaId:m?.asigId??null, mesaId:m?.mesaId??null, mesaNumero:m?.mesaNumero??null, asigHabId:h?.asigId??null, habId:h?.habId??null, habNumero:h?.numero??null, habBloque:h?.bloque??null, medicamentos:c.medicamentos??null }
     })
     setFilasTabla(filas)
     setLoadingTabla(false)
@@ -415,6 +416,33 @@ export default function RetiroDashboard() {
     await syncMesas()
     setExitoTabla('Mesa actualizada'); setTimeout(()=>setExitoTabla(''),2000)
     setGuardandoFilaId(null)
+  }
+
+  const guardarMedicamentoTabla = async (fila: FilaTabla, valor: string) => {
+    const nuevo = valor.trim()
+    if (nuevo === (fila.medicamentos ?? '').trim()) return
+    setGuardandoFilaId(fila.caminanteId)
+    const { error } = await supabase.from('caminantes').update({ medicamentos: nuevo || null }).eq('id', fila.caminanteId)
+    if (error) {
+      alert('No se pudo guardar el medicamento: ' + error.message)
+    } else {
+      setFilasTabla(prev => prev.map(f => f.caminanteId === fila.caminanteId ? { ...f, medicamentos: nuevo || null } : f))
+      setExitoTabla('Medicamento guardado'); setTimeout(()=>setExitoTabla(''),2000)
+    }
+    setGuardandoFilaId(null)
+  }
+
+  const descargarMedicamentosTabla = async () => {
+    try {
+      await descargarDocMedicamentos(
+        filasTabla.map(f => ({ nombre: f.nombre, edad: f.edad, celular: f.celular, mesa: f.mesaNumero, habitacion: f.habNumero, medicamentos: f.medicamentos ?? '' })),
+        NOMBRE_RETIRO,
+        nombreArchivoSeguro(`${NOMBRE_RETIRO} - Medicamentos`, 'docx'),
+      )
+    } catch (e) {
+      console.error(e)
+      alert('No se pudo generar el documento de medicamentos. Intenta de nuevo.')
+    }
   }
 
   const cambiarHabTabla = async (fila: FilaTabla, nuevaHabId: string) => {
@@ -1248,7 +1276,10 @@ export default function RetiroDashboard() {
                 <input type="text" placeholder="Buscar caminante..." value={busquedaTabla} onChange={e=>setBusquedaTabla(e.target.value)} style={{width:'100%',padding:'10px 12px 10px 36px',border:'1.5px solid #e8eaf0',borderRadius:10,fontSize:13,outline:'none',boxSizing:'border-box',background:'white',fontFamily:'inherit'}}/>
                 {busquedaTabla&&<button onClick={()=>setBusquedaTabla('')} style={{position:'absolute',right:10,top:'50%',transform:'translateY(-50%)',background:'none',border:'none',cursor:'pointer',color:'#9ca3af',fontSize:16}}>✕</button>}
               </div>
-              <p style={{fontSize:11,color:'#9ca3af',margin:'0 0 12px'}}>{filasFiltradas.length} caminante{filasFiltradas.length!==1?'s':''} · Los cambios se guardan automáticamente</p>
+              <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:10,margin:'0 0 12px',flexWrap:'wrap'}}>
+                <p style={{fontSize:11,color:'#9ca3af',margin:0}}>{filasFiltradas.length} caminante{filasFiltradas.length!==1?'s':''} · Los cambios se guardan automáticamente</p>
+                <button onClick={descargarMedicamentosTabla} disabled={filasTabla.length===0} style={{padding:'7px 12px',borderRadius:8,border:'1px solid #c7d0ff',background:'#f0f2ff',color:'#0f1787',fontSize:12,fontWeight:600,cursor:'pointer'}}>⬇️ Descargar medicamentos (Word)</button>
+              </div>
               {filasTabla.length===0?(
                 <div style={{background:'white',border:'1.5px solid #e8eaf0',borderRadius:14,padding:'40px 24px',textAlign:'center'}}>
                   <p style={{fontSize:15,fontWeight:600,color:'#111827',margin:'0 0 6px'}}>No hay caminantes confirmados aún</p>
@@ -1256,12 +1287,13 @@ export default function RetiroDashboard() {
               ):(
                 <div style={{background:'white',border:'1.5px solid #e8eaf0',borderRadius:14,overflow:'hidden'}}>
                   <div style={{overflowX:'auto'}}>
-                    <table style={{width:'100%',borderCollapse:'collapse',minWidth:520}}>
+                    <table style={{width:'100%',borderCollapse:'collapse',minWidth:780}}>
                       <thead>
                         <tr style={{background:'#f7f8fc'}}>
                           <th style={{textAlign:'left',padding:'10px 14px',fontSize:11,fontWeight:700,color:'#6b7280',textTransform:'uppercase',letterSpacing:.5,borderBottom:'1px solid #e8eaf0'}}>Caminante</th>
                           <th style={{textAlign:'left',padding:'10px 14px',fontSize:11,fontWeight:700,color:'#6b7280',textTransform:'uppercase',letterSpacing:.5,borderBottom:'1px solid #e8eaf0'}}>Mesa</th>
                           <th style={{textAlign:'left',padding:'10px 14px',fontSize:11,fontWeight:700,color:'#6b7280',textTransform:'uppercase',letterSpacing:.5,borderBottom:'1px solid #e8eaf0'}}>Habitación</th>
+                          <th style={{textAlign:'left',padding:'10px 14px',fontSize:11,fontWeight:700,color:'#6b7280',textTransform:'uppercase',letterSpacing:.5,borderBottom:'1px solid #e8eaf0'}}>Medicamentos</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1284,6 +1316,11 @@ export default function RetiroDashboard() {
                                   <option value="">Sin cuarto</option>
                                   {habitacionesTabla.map(h=><option key={h.id} value={h.id}>Hab. {h.numero} ({h.bloque})</option>)}
                                 </select>
+                              </td>
+                              <td style={{padding:'10px 14px',borderBottom:'1px solid #f3f4f6',verticalAlign:'top'}}>
+                                <textarea key={`${f.caminanteId}-${f.medicamentos??''}`} defaultValue={f.medicamentos??''} disabled={guardandoFila} rows={2} placeholder="Ej: Loratadina 10mg, 1 en la mañana"
+                                  onBlur={e=>guardarMedicamentoTabla(f,e.target.value)}
+                                  style={{width:'100%',minWidth:200,padding:'6px 8px',border:'1.5px solid #e8eaf0',borderRadius:8,fontSize:12,outline:'none',background:guardandoFila?'#f3f4f6':'white',fontFamily:'inherit',resize:'vertical',boxSizing:'border-box'}}/>
                               </td>
                             </tr>
                           )
