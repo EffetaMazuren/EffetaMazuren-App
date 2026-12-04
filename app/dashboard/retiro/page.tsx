@@ -55,13 +55,13 @@ type Dia = 'viernes' | 'sabado' | 'domingo'
 
 interface RolRetiro { id: string; categoria: string; rol: string; encargados: string[]; orden: number }
 interface Mesa { id: string; numero: number; adulto: string; lider: string; colider: string }
-interface Caminante { id: string; nombre: string; celular: string; edad: number | null; es_dificil?: boolean; motivo_dificil?: string | null; medicamentos?: string | null }
+interface Caminante { id: string; nombre: string; celular: string; edad: number | null; es_dificil?: boolean; motivo_dificil?: string | null; medicamentos?: string | null; llego?: boolean | null; llego_at?: string | null }
 interface Asignacion { id: string; caminante_id: string; mesa_id: string; mesa_numero: number; confirmado_por_lider: boolean; caminante: Caminante }
 interface Seguimiento { id?: string; asignacion_mesa_id: string; llamado: boolean; contesto: boolean }
 interface Habitacion { id: string; numero: string; piso: number; bloque: string; tipo_cama: string; capacidad: number; solo_servidores: boolean }
 interface AsignacionHabitacion { id: string; habitacion_id: string; persona_id: string; tipo_persona: 'caminante' | 'servidor'; nombre: string }
 interface ServidorPalancas { id: string; nombre: string; palancas_lider: boolean }
-interface FilaTabla { caminanteId: string; nombre: string; celular: string; edad: number | null; asigMesaId: string | null; mesaId: string | null; mesaNumero: number | null; asigHabId: string | null; habId: string | null; habNumero: string | null; habBloque: string | null; medicamentos: string | null }
+interface FilaTabla { caminanteId: string; nombre: string; celular: string; edad: number | null; asigMesaId: string | null; mesaId: string | null; mesaNumero: number | null; asigHabId: string | null; habId: string | null; habNumero: string | null; habBloque: string | null; medicamentos: string | null; llego: boolean; llegoAt: string | null }
 
 interface ItemMM { id?: string; hora: string; actividad: string; encargado: string; detalle?: string; tipo?: 'charla'|'actividad'|'comida'|'logistica'|'espiritual'; orden_item: number }
 interface BloqueMM { titulo: string; camiseta?: string; orden_bloque: number; items: ItemMM[] }
@@ -252,6 +252,8 @@ export default function RetiroDashboard() {
   const [habitacionesTabla, setHabitacionesTabla] = useState<Habitacion[]>([])
   const [loadingTabla, setLoadingTabla] = useState(false)
   const [busquedaTabla, setBusquedaTabla] = useState('')
+  const [filtroLlegada, setFiltroLlegada] = useState<'todos'|'faltan'|'llegaron'>('todos')
+  const [llegadaDisponible, setLlegadaDisponible] = useState(true)
   const [guardandoFilaId, setGuardandoFilaId] = useState<string|null>(null)
   const [exitoTabla, setExitoTabla] = useState('')
 
@@ -384,7 +386,16 @@ export default function RetiroDashboard() {
     const { data: pd } = await supabase.from('pagos').select('persona_id').eq('retiro_id',RETIRO_ID).eq('tipo_persona','caminante').eq('estado','confirmado')
     const ids = [...new Set((pd??[]).map((p:any)=>p.persona_id))]
     let caminantes: Caminante[] = []
-    if (ids.length>0) { const { data: cd } = await supabase.from('caminantes').select('id,nombre,celular,edad,medicamentos').in('id',ids).eq('retiro_id',RETIRO_ID).order('nombre'); caminantes = cd??[] }
+    if (ids.length>0) {
+      // llego/llego_at son columnas nuevas: si todavía no existen en la base, se cargan sin ellas
+      let { data: cd, error: errCam } = await supabase.from('caminantes').select('id,nombre,celular,edad,medicamentos,llego,llego_at').in('id',ids).eq('retiro_id',RETIRO_ID).order('nombre')
+      if (errCam) {
+        setLlegadaDisponible(false)
+        const r = await supabase.from('caminantes').select('id,nombre,celular,edad,medicamentos').in('id',ids).eq('retiro_id',RETIRO_ID).order('nombre')
+        cd = r.data as any
+      } else setLlegadaDisponible(true)
+      caminantes = cd??[]
+    }
     const { data: amd } = await supabase.from('asignaciones_mesa').select('id,caminante_id,mesa_id,mesa_numero,mesa:mesa_id!inner(retiro_id)').eq('mesa.retiro_id',RETIRO_ID)
     const mesaPorCam: Record<string,{asigId:string;mesaId:string;mesaNumero:number}> = {}
     ;(amd??[]).forEach((a:any)=>{ mesaPorCam[a.caminante_id]={asigId:a.id,mesaId:a.mesa_id,mesaNumero:a.mesa_numero} })
@@ -395,7 +406,7 @@ export default function RetiroDashboard() {
     ;(ahd??[]).forEach((a:any)=>{ const h=habMapNum[a.habitacion_id]; habPorCam[a.persona_id]={asigId:a.id,habId:a.habitacion_id,numero:h?.numero??'?',bloque:h?.bloque??''} })
     const filas: FilaTabla[] = caminantes.map(c=>{
       const m=mesaPorCam[c.id], h=habPorCam[c.id]
-      return { caminanteId:c.id, nombre:c.nombre, celular:c.celular, edad:c.edad, asigMesaId:m?.asigId??null, mesaId:m?.mesaId??null, mesaNumero:m?.mesaNumero??null, asigHabId:h?.asigId??null, habId:h?.habId??null, habNumero:h?.numero??null, habBloque:h?.bloque??null, medicamentos:c.medicamentos??null }
+      return { caminanteId:c.id, nombre:c.nombre, celular:c.celular, edad:c.edad, asigMesaId:m?.asigId??null, mesaId:m?.mesaId??null, mesaNumero:m?.mesaNumero??null, asigHabId:h?.asigId??null, habId:h?.habId??null, habNumero:h?.numero??null, habBloque:h?.bloque??null, medicamentos:c.medicamentos??null, llego:!!c.llego, llegoAt:c.llego_at??null }
     })
     setFilasTabla(filas)
     setLoadingTabla(false)
@@ -415,6 +426,21 @@ export default function RetiroDashboard() {
     await cargarTabla()
     await syncMesas()
     setExitoTabla('Mesa actualizada'); setTimeout(()=>setExitoTabla(''),2000)
+    setGuardandoFilaId(null)
+  }
+
+  const marcarLlegadaTabla = async (fila: FilaTabla) => {
+    const nuevo = !fila.llego
+    if (!nuevo && !window.confirm(`¿Quitar la llegada de ${fila.nombre}?`)) return
+    setGuardandoFilaId(fila.caminanteId)
+    const ahora = new Date().toISOString()
+    const { error } = await supabase.from('caminantes').update({ llego: nuevo, llego_at: nuevo ? ahora : null }).eq('id', fila.caminanteId)
+    if (error) {
+      alert('No se pudo registrar la llegada: ' + error.message)
+    } else {
+      setFilasTabla(prev => prev.map(f => f.caminanteId === fila.caminanteId ? { ...f, llego: nuevo, llegoAt: nuevo ? ahora : null } : f))
+      setExitoTabla(nuevo ? `${fila.nombre.split(' ')[0]} ya llegó` : 'Llegada quitada'); setTimeout(()=>setExitoTabla(''),2000)
+    }
     setGuardandoFilaId(null)
   }
 
@@ -719,7 +745,9 @@ export default function RetiroDashboard() {
   const bloquesCuartos=[...new Set(habFilt.map(h=>h.bloque))]
   const totAsig=asignacionesHab.length, totSrv=asignacionesHab.filter(a=>a.tipo_persona==='servidor').length, totCam=asignacionesHab.filter(a=>a.tipo_persona==='caminante').length
   const bTL=busquedaTabla.toLowerCase()
-  const filasFiltradas=busquedaTabla.length>1?filasTabla.filter(f=>f.nombre.toLowerCase().includes(bTL)):filasTabla
+  const filasFiltradas=(busquedaTabla.length>1?filasTabla.filter(f=>f.nombre.toLowerCase().includes(bTL)):filasTabla)
+    .filter(f=>filtroLlegada==='todos'?true:filtroLlegada==='llegaron'?f.llego:!f.llego)
+  const totalLlegaron=filasTabla.filter(f=>f.llego).length
 
   const tabs: {id:Tab;label:string}[] = [{id:'minutominuto',label:'Minuto a Minuto'},{id:'roles',label:'Roles'},{id:'mesas',label:'Mesas'},{id:'caminantes',label:'Caminantes'},{id:'cuartos',label:'Cuartos'},{id:'tabla',label:'Tabla'},{id:'manual',label:'Manual'}]
   // Asume retiro de 3 días viernes-sábado-domingo, como hasta ahora -- si algún
@@ -1276,6 +1304,21 @@ export default function RetiroDashboard() {
                 <input type="text" placeholder="Buscar caminante..." value={busquedaTabla} onChange={e=>setBusquedaTabla(e.target.value)} style={{width:'100%',padding:'10px 12px 10px 36px',border:'1.5px solid #e8eaf0',borderRadius:10,fontSize:13,outline:'none',boxSizing:'border-box',background:'white',fontFamily:'inherit'}}/>
                 {busquedaTabla&&<button onClick={()=>setBusquedaTabla('')} style={{position:'absolute',right:10,top:'50%',transform:'translateY(-50%)',background:'none',border:'none',cursor:'pointer',color:'#9ca3af',fontSize:16}}>✕</button>}
               </div>
+              {!llegadaDisponible&&<div style={{background:'#fffbeb',border:'1px solid #fde68a',borderRadius:8,padding:'8px 12px',marginBottom:12,fontSize:12,color:'#92400e'}}>Para usar "Ya llegó" falta crear las columnas en la base de datos (llego / llego_at). Avísale a quien maneja Supabase.</div>}
+              {llegadaDisponible&&filasTabla.length>0&&(
+                <div style={{background:'white',border:'1.5px solid #e8eaf0',borderRadius:12,padding:'12px 14px',marginBottom:12}}>
+                  <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:8}}>
+                    <span style={{fontSize:13,fontWeight:600,color:'#111827'}}>Llegaron {totalLlegaron} de {filasTabla.length}</span>
+                    <span style={{fontSize:11,color:'#9ca3af'}}>Faltan {filasTabla.length-totalLlegaron}</span>
+                  </div>
+                  <div style={{height:6,background:'#f3f4f6',borderRadius:3,marginBottom:10}}><div style={{height:6,borderRadius:3,background:'#16a34a',width:`${Math.round(totalLlegaron/(filasTabla.length||1)*100)}%`}}/></div>
+                  <div style={{display:'flex',gap:6}}>
+                    {([['todos','Todos'],['faltan','Faltan'],['llegaron','Llegaron']] as const).map(([k,l])=>(
+                      <button key={k} onClick={()=>setFiltroLlegada(k)} style={{padding:'5px 12px',borderRadius:20,border:'none',cursor:'pointer',fontSize:11,fontWeight:600,background:filtroLlegada===k?'#0f1787':'#f3f4f6',color:filtroLlegada===k?'white':'#6b7280'}}>{l}</button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:10,margin:'0 0 12px',flexWrap:'wrap'}}>
                 <p style={{fontSize:11,color:'#9ca3af',margin:0}}>{filasFiltradas.length} caminante{filasFiltradas.length!==1?'s':''} · Los cambios se guardan automáticamente</p>
                 <button onClick={descargarMedicamentosTabla} disabled={filasTabla.length===0} style={{padding:'7px 12px',borderRadius:8,border:'1px solid #c7d0ff',background:'#f0f2ff',color:'#0f1787',fontSize:12,fontWeight:600,cursor:'pointer'}}>⬇️ Descargar medicamentos (Word)</button>
@@ -1304,6 +1347,12 @@ export default function RetiroDashboard() {
                               <td style={{padding:'10px 14px',borderBottom:'1px solid #f3f4f6',verticalAlign:'top'}}>
                                 <div style={{fontSize:13,fontWeight:600,color:'#111827'}}>{f.nombre}</div>
                                 <div style={{fontSize:11,color:'#9ca3af'}}>{f.celular}{f.edad?` · ${f.edad} años`:''}</div>
+                                {llegadaDisponible&&(
+                                  <button onClick={()=>marcarLlegadaTabla(f)} disabled={guardandoFila}
+                                    style={{marginTop:6,padding:'5px 10px',borderRadius:8,fontSize:11,fontWeight:700,cursor:'pointer',border:f.llego?'none':'1.5px solid #16a34a',background:f.llego?'#16a34a':'white',color:f.llego?'white':'#16a34a',opacity:guardandoFila?0.6:1}}>
+                                    {f.llego?`✓ Llegó${f.llegoAt?` · ${new Date(f.llegoAt).toLocaleTimeString('es-CO',{hour:'numeric',minute:'2-digit'})}`:''}`:'Marcar "Ya llegó"'}
+                                  </button>
+                                )}
                               </td>
                               <td style={{padding:'10px 14px',borderBottom:'1px solid #f3f4f6',verticalAlign:'top'}}>
                                 <select value={f.mesaId??''} disabled={guardandoFila} onChange={e=>cambiarMesaTabla(f,e.target.value)} style={{width:'100%',minWidth:110,padding:'6px 8px',border:'1.5px solid #e8eaf0',borderRadius:8,fontSize:12,outline:'none',background:guardandoFila?'#f3f4f6':'white',fontFamily:'inherit',color:f.mesaId?'#111827':'#9ca3af'}}>
