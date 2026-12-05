@@ -495,7 +495,7 @@ export default function RetiroDashboard() {
       )
     } catch (e) {
       console.error(e)
-      alert('No se pudo generar el documento de medicamentos. Intenta de nuevo.')
+      alert('No se pudo generar el documento de medicamentos. Recarga la página (↻) e intenta de nuevo.\n\nDetalle: ' + (e instanceof Error ? e.message : String(e)))
     }
   }
 
